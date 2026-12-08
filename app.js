@@ -36,12 +36,57 @@ function loadTabToEditor(tab) {
   updateToolbarState();
   syncColorsFromSelection();
   syncFontFromSelection();
+  imageHistory = [];
+  redoStack = [];
 }
 
 function markActiveTabDirty() {
   const tab = getActiveTab();
   if (!tab) return;
   if (!tab.dirty) { tab.dirty = true; renderTabs(); }
+}
+
+/* ============================================================
+   HISTORIAL DE IMÁGENES (para undo/redo)
+   ============================================================ */
+let imageHistory = [];  // [{ img, prevSrc, nextSrc }]
+let redoStack = [];     // [{ img, prevSrc, nextSrc }]
+
+function pushImageHistory(img, prevSrc) {
+  imageHistory.push({ img, prevSrc, nextSrc: img.src });
+  redoStack = [];
+}
+
+function updateLastImageHistory(img) {
+  const last = imageHistory[imageHistory.length - 1];
+  if (last && last.img === img) {
+    last.nextSrc = img.src;
+  }
+}
+
+function undoImage() {
+  // Buscar la última entrada cuya imagen aún exista en el DOM
+  while (imageHistory.length) {
+    const entry = imageHistory.pop();
+    if (document.body.contains(entry.img)) {
+      entry.img.src = entry.prevSrc;
+      redoStack.push(entry);
+      return true;
+    }
+  }
+  return false;
+}
+
+function redoImage() {
+  while (redoStack.length) {
+    const entry = redoStack.pop();
+    if (document.body.contains(entry.img)) {
+      entry.img.src = entry.nextSrc;
+      imageHistory.push(entry);
+      return true;
+    }
+  }
+  return false;
 }
 
 /* ============================================================
@@ -116,6 +161,7 @@ function switchTab(id) {
   renderTabs();
   loadTabToEditor(getActiveTab());
   if (typeof setZoom === 'function') setZoom(1.0);
+  hideImageOverlay();
 }
 
 function closeTab(id) {
@@ -140,7 +186,7 @@ document.getElementById('newTabBtn').addEventListener('click', () => {
 });
 
 /* ============================================================
-   ABRIR ARCHIVOS (botón)
+   ABRIR ARCHIVOS
    ============================================================ */
 const openFileInput = document.getElementById('openFileInput');
 document.getElementById('openFileBtn').addEventListener('click', () => openFileInput.click());
@@ -155,7 +201,6 @@ openFileInput.addEventListener('change', async (e) => {
   openFileInput.value = '';
 });
 
-/* Función compartida entre el botón y el launchQueue */
 async function openFileIntoNewTab(file) {
   const ext = file.name.split('.').pop().toLowerCase();
   try {
@@ -183,7 +228,7 @@ async function openFileIntoNewTab(file) {
   }
 }
 
-/* -------- Parser .msg con msg-lens -------- */
+/* -------- Parser .msg -------- */
 async function parseMsgFileBrowser(file) {
   const buffer = await file.arrayBuffer();
   const result = parseMsgFile(buffer);
@@ -214,7 +259,7 @@ function ensureCharset(html) {
   return `<meta charset="utf-8">${html}`;
 }
 
-/* -------- Parser .eml con postal-mime -------- */
+/* -------- Parser .eml -------- */
 async function parseEmlBrowser(file) {
   const buffer = await file.arrayBuffer();
   const email = await PostalMime.parse(buffer);
@@ -293,7 +338,7 @@ async function parseHtmlFile(file) {
 }
 
 /* ============================================================
-   EXTRACCIÓN DE COLORES DEL CORREO ABIERTO
+   EXTRACCIÓN DE COLORES
    ============================================================ */
 function extractAndRegisterColorsFromHtml(html) {
   const temp = document.createElement('div');
@@ -547,7 +592,6 @@ function syncFontFromSelection() {
   const range = sel.getRangeAt(0);
   if (!editor.contains(range.commonAncestorContainer)) return;
 
-  // --- Tipo de letra ---
   let fontName = '';
   try { fontName = document.queryCommandValue('fontName') || ''; } catch (e) {}
 
@@ -581,7 +625,6 @@ function syncFontFromSelection() {
     }
   }
 
-  // --- Tamaño de letra ---
   let sizeIndex = '';
   try { sizeIndex = document.queryCommandValue('fontSize') || ''; } catch (e) {}
   const fontSizeSelect = document.getElementById('fontSize');
@@ -598,7 +641,6 @@ function syncFontFromSelection() {
     }
   }
 
-  // --- Interlineado ---
   let node = range.startContainer;
   if (node.nodeType === 3) node = node.parentElement;
   const lineHeightSelect = document.getElementById('lineHeight');
@@ -658,7 +700,7 @@ document.addEventListener('selectionchange', () => {
 });
 
 /* ============================================================
-   ZOOM CON CTRL + RUEDA DEL MOUSE
+   ZOOM
    ============================================================ */
 const ZOOM_MIN = 0.5;
 const ZOOM_MAX = 3.0;
@@ -713,7 +755,332 @@ document.addEventListener('keydown', (e) => {
 });
 
 /* ============================================================
-   COMANDOS Y TOOLBAR
+   SELECCIÓN Y MANIPULACIÓN DE IMÁGENES (destructivo)
+   ============================================================ */
+let selectedImage = null;
+const overlay = document.createElement('div');
+overlay.id = 'imageOverlay';
+document.querySelector('.editor-body').appendChild(overlay);
+
+const HANDLE_DIRS = ['nw','n','ne','e','se','s','sw','w'];
+HANDLE_DIRS.forEach(dir => {
+  const h = document.createElement('div');
+  h.className = 'img-handle ' + dir;
+  h.dataset.dir = dir;
+  overlay.appendChild(h);
+});
+const rotateHandle = document.createElement('div');
+rotateHandle.className = 'img-handle rotate';
+rotateHandle.title = 'Rotar (Shift = 90°)';
+overlay.appendChild(rotateHandle);
+
+const imageShadowBtn = document.getElementById('imageShadowBtn');
+
+const SHADOW = {
+  color: 'rgba(0, 0, 0, 0.45)',
+  blur: 18,
+  offsetX: 6,
+  offsetY: 9
+};
+
+/* -------- Overlay -------- */
+function positionOverlay() {
+  if (!selectedImage || !document.body.contains(selectedImage)) {
+    hideImageOverlay();
+    return;
+  }
+  const imgRect = selectedImage.getBoundingClientRect();
+  const bodyRect = document.querySelector('.editor-body').getBoundingClientRect();
+  overlay.style.left = (imgRect.left - bodyRect.left) + 'px';
+  overlay.style.top = (imgRect.top - bodyRect.top) + 'px';
+  overlay.style.width = imgRect.width + 'px';
+  overlay.style.height = imgRect.height + 'px';
+}
+
+function showImageOverlay(img) {
+  document.querySelectorAll('.editable img.img-selected').forEach(i => i.classList.remove('img-selected'));
+  selectedImage = img;
+  img.classList.add('img-selected');
+  overlay.classList.add('active');
+  positionOverlay();
+  imageShadowBtn.removeAttribute('hidden');
+  imageShadowBtn.classList.toggle('active', img.dataset.hasShadow === '1');
+}
+
+function hideImageOverlay() {
+  overlay.classList.remove('active');
+  if (selectedImage) selectedImage.classList.remove('img-selected');
+  selectedImage = null;
+  imageShadowBtn.setAttribute('hidden', '');
+}
+
+editor.addEventListener('click', (e) => {
+  if (e.target.tagName === 'IMG') {
+    showImageOverlay(e.target);
+  } else if (!overlay.contains(e.target)) {
+    hideImageOverlay();
+  }
+});
+
+document.addEventListener('mousedown', (e) => {
+  if (selectedImage
+      && !editor.contains(e.target)
+      && !overlay.contains(e.target)
+      && e.target !== imageShadowBtn) {
+    hideImageOverlay();
+  }
+});
+
+/* -------- Rotación destructiva -------- */
+async function rotateImage(img, deg) {
+  let norm = deg % 360;
+  if (norm < 0) norm += 360;
+
+  const baseImg = new Image();
+  baseImg.crossOrigin = 'anonymous';
+  await new Promise((resolve, reject) => {
+    baseImg.onload = resolve;
+    baseImg.onerror = reject;
+    baseImg.src = img.src;
+  });
+
+  const w = baseImg.naturalWidth || baseImg.width;
+  const h = baseImg.naturalHeight || baseImg.height;
+  const rad = norm * Math.PI / 180;
+  const absCos = Math.abs(Math.cos(rad));
+  const absSin = Math.abs(Math.sin(rad));
+  const rotatedW = w * absCos + h * absSin;
+  const rotatedH = w * absSin + h * absCos;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.ceil(rotatedW);
+  canvas.height = Math.ceil(rotatedH);
+  const ctx = canvas.getContext('2d');
+
+  const isOrthogonal = (norm === 0 || norm === 90 || norm === 180 || norm === 270);
+  ctx.imageSmoothingEnabled = !isOrthogonal;
+  ctx.imageSmoothingQuality = 'high';
+
+  ctx.save();
+  ctx.translate(canvas.width / 2, canvas.height / 2);
+  ctx.rotate(rad);
+  ctx.drawImage(baseImg, -w / 2, -h / 2, w, h);
+  ctx.restore();
+
+  img.src = canvas.toDataURL('image/png');
+  img.style.transform = '';
+  img.style.width = '';
+  img.style.height = '';
+}
+
+/* -------- Redimensionado destructivo -------- */
+async function resizeImageTo(img, targetW, targetH) {
+  const baseImg = new Image();
+  baseImg.crossOrigin = 'anonymous';
+  await new Promise((resolve, reject) => {
+    baseImg.onload = resolve;
+    baseImg.onerror = reject;
+    baseImg.src = img.src;
+  });
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(targetW));
+  canvas.height = Math.max(1, Math.round(targetH));
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(baseImg, 0, 0, canvas.width, canvas.height);
+
+  img.src = canvas.toDataURL('image/png');
+  img.style.width = '';
+  img.style.height = '';
+}
+
+/* -------- Sombra destructiva -------- */
+async function applyShadowToImage(img) {
+  const baseImg = new Image();
+  baseImg.crossOrigin = 'anonymous';
+  await new Promise((resolve, reject) => {
+    baseImg.onload = resolve;
+    baseImg.onerror = reject;
+    baseImg.src = img.src;
+  });
+
+  const w = baseImg.naturalWidth || baseImg.width;
+  const h = baseImg.naturalHeight || baseImg.height;
+
+  const margin = Math.ceil(SHADOW.blur + Math.max(Math.abs(SHADOW.offsetX), Math.abs(SHADOW.offsetY)));
+  const canvasW = w + margin * 2;
+  const canvasH = h + margin * 2;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = canvasW;
+  canvas.height = canvasH;
+  const ctx = canvas.getContext('2d');
+
+  ctx.save();
+  ctx.shadowColor = SHADOW.color;
+  ctx.shadowBlur = SHADOW.blur;
+  ctx.shadowOffsetX = SHADOW.offsetX;
+  ctx.shadowOffsetY = SHADOW.offsetY;
+  ctx.translate(canvasW / 2, canvasH / 2);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(-w / 2, -h / 2, w, h);
+  ctx.restore();
+
+  ctx.drawImage(baseImg, margin, margin, w, h);
+
+  img.src = canvas.toDataURL('image/png');
+  img.style.width = '';
+  img.style.height = '';
+}
+
+/* -------- Arrastre -------- */
+let dragState = null;
+
+overlay.addEventListener('mousedown', (e) => {
+  if (!selectedImage) return;
+
+  if (e.target === rotateHandle) {
+    e.preventDefault();
+    const rect = selectedImage.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    const startAngle = Math.atan2(e.clientY - cy, e.clientX - cx) * 180 / Math.PI;
+    dragState = {
+      type: 'rotate',
+      startAngle,
+      cx, cy,
+      shiftActive: false,
+      pendingRotation: 0
+    };
+  } else if (e.target.classList.contains('img-handle') && e.target.dataset.dir) {
+    e.preventDefault();
+    const rect = selectedImage.getBoundingClientRect();
+    dragState = {
+      type: 'resize',
+      dir: e.target.dataset.dir,
+      startX: e.clientX,
+      startY: e.clientY,
+      startW: rect.width,
+      startH: rect.height,
+      visualW: rect.width,
+      visualH: rect.height
+    };
+  } else {
+    return;
+  }
+  document.body.style.cursor = dragState.type === 'rotate' ? 'grabbing' : 'default';
+});
+
+document.addEventListener('mousemove', (e) => {
+  if (!dragState || !selectedImage) return;
+
+  if (dragState.type === 'rotate') {
+    const angle = Math.atan2(e.clientY - dragState.cy, e.clientX - dragState.cx) * 180 / Math.PI;
+    let newRotation = angle - dragState.startAngle;
+    newRotation = Math.round(newRotation);
+
+    dragState.shiftActive = e.shiftKey;
+    if (e.shiftKey) {
+      newRotation = Math.round(newRotation / 90) * 90;
+    }
+
+    selectedImage.style.transform = `rotate(${newRotation}deg)`;
+    dragState.pendingRotation = newRotation;
+    positionOverlay();
+  } else if (dragState.type === 'resize') {
+    const dx = e.clientX - dragState.startX;
+    const dy = e.clientY - dragState.startY;
+    let newW = dragState.startW;
+    let newH = dragState.startH;
+    const dir = dragState.dir;
+
+    if (dir.includes('e')) newW = dragState.startW + dx;
+    if (dir.includes('w')) newW = dragState.startW - dx;
+    if (dir.includes('s')) newH = dragState.startH + dy;
+    if (dir.includes('n')) newH = dragState.startH - dy;
+
+    if (dir.length === 2 && !e.shiftKey) {
+      const ratio = dragState.startW / dragState.startH;
+      if (Math.abs(dx) > Math.abs(dy)) newH = newW / ratio;
+      else newW = newH * ratio;
+    }
+    newW = Math.max(20, newW);
+    newH = Math.max(20, newH);
+
+    dragState.visualW = newW;
+    dragState.visualH = newH;
+    selectedImage.style.width = newW + 'px';
+    selectedImage.style.height = newH + 'px';
+    positionOverlay();
+  }
+});
+
+document.addEventListener('mouseup', async (e) => {
+  if (!dragState) return;
+  document.body.style.cursor = '';
+  const wasRotate = dragState.type === 'rotate';
+  const wasResize = dragState.type === 'resize';
+  const pendingRotation = dragState.pendingRotation;
+  const shiftActive = dragState.shiftActive;
+  const visualW = dragState.visualW;
+  const visualH = dragState.visualH;
+  dragState = null;
+
+  if (wasRotate && selectedImage) {
+    selectedImage.style.transform = '';
+    let rot = pendingRotation;
+    if (typeof rot === 'number') {
+      if (shiftActive) {
+        rot = Math.round(rot / 90) * 90;
+      }
+      // Guardar src actual antes de la rotación para undo
+      const prevSrc = selectedImage.src;
+      await rotateImage(selectedImage, rot);
+      pushImageHistory(selectedImage, prevSrc);
+      positionOverlay();
+    }
+  } else if (wasResize && selectedImage) {
+    const prevSrc = selectedImage.src;
+    await resizeImageTo(selectedImage, visualW, visualH);
+    pushImageHistory(selectedImage, prevSrc);
+    positionOverlay();
+  }
+  markActiveTabDirty();
+});
+
+/* -------- Botón de sombra -------- */
+imageShadowBtn.addEventListener('click', async () => {
+  if (!selectedImage) return;
+  const has = selectedImage.dataset.hasShadow === '1';
+  const prevSrc = selectedImage.src;
+
+  if (has) {
+    if (selectedImage.dataset.preShadowSrc) {
+      selectedImage.src = selectedImage.dataset.preShadowSrc;
+      delete selectedImage.dataset.preShadowSrc;
+      selectedImage.dataset.hasShadow = '0';
+      selectedImage.style.width = '';
+      selectedImage.style.height = '';
+    }
+  } else {
+    selectedImage.dataset.preShadowSrc = selectedImage.src;
+    await applyShadowToImage(selectedImage);
+    selectedImage.dataset.hasShadow = '1';
+  }
+  pushImageHistory(selectedImage, prevSrc);
+  imageShadowBtn.classList.toggle('active', selectedImage.dataset.hasShadow === '1');
+  positionOverlay();
+  markActiveTabDirty();
+});
+
+/* -------- Reposicionar overlay -------- */
+editor.addEventListener('scroll', () => { if (selectedImage) positionOverlay(); });
+window.addEventListener('resize', () => { if (selectedImage) positionOverlay(); });
+
+/* ============================================================
+   COMANDOS Y TOOLBAR (undo/redo con imágenes)
    ============================================================ */
 function exec(cmd, value = null) {
   editor.focus();
@@ -726,10 +1093,45 @@ function exec(cmd, value = null) {
   syncColorsFromSelection();
 }
 
+// Interceptar undo/redo para aplicar primero el historial de imágenes
+document.querySelectorAll('#toolbar button[data-cmd="undo"], #toolbar button[data-cmd="redo"]').forEach(btn => {
+  // Ya tienen el listener genérico; lo reemplazamos clonando el botón
+  const newBtn = btn.cloneNode(true);
+  btn.parentNode.replaceChild(newBtn, btn);
+});
+
 document.querySelectorAll('#toolbar button[data-cmd]').forEach(btn => {
   btn.addEventListener('mousedown', e => e.preventDefault());
-  btn.addEventListener('click', e => { e.preventDefault(); exec(btn.dataset.cmd); });
+  btn.addEventListener('click', e => {
+    e.preventDefault();
+    const cmd = btn.dataset.cmd;
+    if (cmd === 'undo') {
+      // Primero intentar undo de imagen; si no hay, undo de texto
+      if (undoImage()) {
+        markActiveTabDirty();
+        return;
+      }
+      document.execCommand('undo', false, null);
+      updateToolbarState();
+      updateCharCount();
+      markActiveTabDirty();
+      return;
+    }
+    if (cmd === 'redo') {
+      if (redoImage()) {
+        markActiveTabDirty();
+        return;
+      }
+      document.execCommand('redo', false, null);
+      updateToolbarState();
+      updateCharCount();
+      markActiveTabDirty();
+      return;
+    }
+    exec(cmd);
+  });
 });
+
 document.getElementById('fontName').addEventListener('change', e => exec('fontName', e.target.value));
 document.getElementById('fontSize').addEventListener('change', e => exec('fontSize', e.target.value));
 document.getElementById('clearFormat').addEventListener('click', () => exec('removeFormat'));
@@ -856,6 +1258,28 @@ toField.addEventListener('input', () => markActiveTabDirty());
 ccField.addEventListener('input', () => markActiveTabDirty());
 
 /* ============================================================
+   ATAJOS DE TECLADO UNDO/REDO (Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z)
+   ============================================================ */
+document.addEventListener('keydown', (e) => {
+  if (!e.ctrlKey && !e.metaKey) return;
+  const key = e.key.toLowerCase();
+
+  if (key === 'z' && !e.shiftKey) {
+    if (undoImage()) {
+      e.preventDefault();
+      markActiveTabDirty();
+    }
+    // Si no hay imagen, dejar que el navegador haga el undo de texto
+  } else if ((key === 'z' && e.shiftKey) || key === 'y') {
+    if (redoImage()) {
+      e.preventDefault();
+      markActiveTabDirty();
+    }
+    // Si no hay imagen, dejar que el navegador haga el redo de texto
+  }
+});
+
+/* ============================================================
    MODAL Y EXPORTACIÓN
    ============================================================ */
 const modal = document.getElementById('htmlModal');
@@ -921,6 +1345,9 @@ document.getElementById('clearAll').addEventListener('click', () => {
     updateCharCount();
     markActiveTabDirty();
     syncFontFromSelection();
+    hideImageOverlay();
+    imageHistory = [];
+    redoStack = [];
   }
 });
 editor.addEventListener('keydown', e => {
@@ -928,12 +1355,11 @@ editor.addEventListener('keydown', e => {
 });
 
 /* ============================================================
-   INSTALACIÓN PWA (botón en la cabecera)
+   INSTALACIÓN PWA
    ============================================================ */
 let deferredInstallPrompt = null;
 const installAppBtn = document.getElementById('installAppBtn');
 
-// Chrome dispara este evento cuando la app es instalable
 window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
   deferredInstallPrompt = e;
@@ -955,7 +1381,7 @@ window.addEventListener('appinstalled', () => {
 });
 
 /* ============================================================
-   MANEJO DE ARCHIVOS ABIERTOS DESDE EL EXPLORADOR (PWA)
+   MANEJO DE ARCHIVOS DESDE EL EXPLORADOR
    ============================================================ */
 if ('launchQueue' in window) {
   window.launchQueue.setConsumer(async (launchParams) => {
