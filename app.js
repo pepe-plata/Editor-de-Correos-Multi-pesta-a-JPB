@@ -559,7 +559,7 @@ function syncColorsFromSelection() {
    SINCRONIZACIÓN DE FUENTE, TAMAÑO E INTERLINEADO
    ============================================================ */
 const KNOWN_FONTS = [
-  'Aptos', 'Arial', 'Calibri', 'Cambria', 'Candara', 'Comic Sans MS',
+  'Aptos', 'Aptos Narrow', 'Arial', 'Calibri', 'Cambria', 'Candara', 'Comic Sans MS',
   'Consolas', 'Constantia', 'Corbel', 'Courier New', 'Franklin Gothic Medium',
   'Georgia', 'Helvetica', 'Lucida Sans Unicode', 'Palatino Linotype',
   'Segoe UI', 'Tahoma', 'Times New Roman', 'Trebuchet MS', 'Verdana'
@@ -575,8 +575,10 @@ function extractPrimaryFontName(fontFamilyString) {
   }
 
   for (const part of parts) {
-    const found = KNOWN_FONTS.find(k => part.toLowerCase().includes(k.toLowerCase()));
-    if (found) return found;
+  // Ordenar por longitud descendente para que "Aptos Narrow" gane sobre "Aptos"
+  const sortedFonts = [...KNOWN_FONTS].sort((a, b) => b.length - a.length);
+  const found = sortedFonts.find(k => part.toLowerCase().includes(k.toLowerCase()));
+  if (found) return found;
   }
 
   const generic = /^(sans-serif|serif|monospace|cursive|fantasy|system-ui|-apple-system|inherit|initial)$/i;
