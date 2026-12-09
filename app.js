@@ -49,8 +49,8 @@ function markActiveTabDirty() {
 /* ============================================================
    HISTORIAL DE IMÁGENES (para undo/redo)
    ============================================================ */
-let imageHistory = [];  // [{ img, prevSrc, nextSrc }]
-let redoStack = [];     // [{ img, prevSrc, nextSrc }]
+let imageHistory = [];
+let redoStack = [];
 
 function pushImageHistory(img, prevSrc) {
   imageHistory.push({ img, prevSrc, nextSrc: img.src });
@@ -65,7 +65,6 @@ function updateLastImageHistory(img) {
 }
 
 function undoImage() {
-  // Buscar la última entrada cuya imagen aún exista en el DOM
   while (imageHistory.length) {
     const entry = imageHistory.pop();
     if (document.body.contains(entry.img)) {
@@ -569,16 +568,18 @@ function extractPrimaryFontName(fontFamilyString) {
   if (!fontFamilyString) return '';
   const parts = fontFamilyString.split(',').map(s => s.trim().replace(/^['"]|['"]$/g, ''));
 
+  // 1) Coincidencia exacta
   for (const part of parts) {
     const found = KNOWN_FONTS.find(k => k.toLowerCase() === part.toLowerCase());
     if (found) return found;
   }
 
-  for (const part of parts) {
-  // Ordenar por longitud descendente para que "Aptos Narrow" gane sobre "Aptos"
+  // 2) Coincidencia parcial, priorizando nombres más largos
+  // para que "Aptos Narrow" gane sobre "Aptos"
   const sortedFonts = [...KNOWN_FONTS].sort((a, b) => b.length - a.length);
-  const found = sortedFonts.find(k => part.toLowerCase().includes(k.toLowerCase()));
-  if (found) return found;
+  for (const part of parts) {
+    const found = sortedFonts.find(k => part.toLowerCase().includes(k.toLowerCase()));
+    if (found) return found;
   }
 
   const generic = /^(sans-serif|serif|monospace|cursive|fantasy|system-ui|-apple-system|inherit|initial)$/i;
@@ -702,6 +703,58 @@ document.addEventListener('selectionchange', () => {
 });
 
 /* ============================================================
+   APLICAR FUENTE (font-family inline exacto)
+   ============================================================ */
+function applyFontFamily(fontName) {
+  editor.focus();
+  restoreSelection();
+
+  // 1) Ejecutar el comando nativo (envuelve la selección en <font>/<span>)
+  document.execCommand('fontName', false, fontName);
+
+  // 2) Forzar el nombre exacto en los nodos afectados
+  const sel = window.getSelection();
+  if (!sel.rangeCount) return;
+  const range = sel.getRangeAt(0);
+
+  try {
+    const span = document.createElement('span');
+    span.style.fontFamily = `"${fontName}"`;
+    if (fontName === 'Aptos Narrow') {
+      span.style.fontStretch = 'condensed';
+    }
+
+    if (range.collapsed) {
+      // Insertar un span vacío con zero-width space y colocar el cursor dentro
+      span.appendChild(document.createTextNode('\u200B'));
+      range.insertNode(span);
+      const newRange = document.createRange();
+      newRange.setStart(span.firstChild, 1);
+      newRange.collapse(true);
+      sel.removeAllRanges();
+      sel.addRange(newRange);
+    } else {
+      // Envolver el contenido seleccionado
+      const frag = range.extractContents();
+      span.appendChild(frag);
+      range.insertNode(span);
+      const newRange = document.createRange();
+      newRange.selectNodeContents(span);
+      sel.removeAllRanges();
+      sel.addRange(newRange);
+    }
+    saveSelection();
+  } catch (err) {
+    console.warn('No se pudo forzar el font-family:', err);
+  }
+
+  updateToolbarState();
+  updateCharCount();
+  markActiveTabDirty();
+  syncFontFromSelection();
+}
+
+/* ============================================================
    ZOOM
    ============================================================ */
 const ZOOM_MIN = 0.5;
@@ -785,7 +838,6 @@ const SHADOW = {
   offsetY: 9
 };
 
-/* -------- Overlay -------- */
 function positionOverlay() {
   if (!selectedImage || !document.body.contains(selectedImage)) {
     hideImageOverlay();
@@ -833,7 +885,6 @@ document.addEventListener('mousedown', (e) => {
   }
 });
 
-/* -------- Rotación destructiva -------- */
 async function rotateImage(img, deg) {
   let norm = deg % 360;
   if (norm < 0) norm += 360;
@@ -875,7 +926,6 @@ async function rotateImage(img, deg) {
   img.style.height = '';
 }
 
-/* -------- Redimensionado destructivo -------- */
 async function resizeImageTo(img, targetW, targetH) {
   const baseImg = new Image();
   baseImg.crossOrigin = 'anonymous';
@@ -898,7 +948,6 @@ async function resizeImageTo(img, targetW, targetH) {
   img.style.height = '';
 }
 
-/* -------- Sombra destructiva -------- */
 async function applyShadowToImage(img) {
   const baseImg = new Image();
   baseImg.crossOrigin = 'anonymous';
@@ -937,7 +986,6 @@ async function applyShadowToImage(img) {
   img.style.height = '';
 }
 
-/* -------- Arrastre -------- */
 let dragState = null;
 
 overlay.addEventListener('mousedown', (e) => {
@@ -1037,7 +1085,6 @@ document.addEventListener('mouseup', async (e) => {
       if (shiftActive) {
         rot = Math.round(rot / 90) * 90;
       }
-      // Guardar src actual antes de la rotación para undo
       const prevSrc = selectedImage.src;
       await rotateImage(selectedImage, rot);
       pushImageHistory(selectedImage, prevSrc);
@@ -1052,7 +1099,6 @@ document.addEventListener('mouseup', async (e) => {
   markActiveTabDirty();
 });
 
-/* -------- Botón de sombra -------- */
 imageShadowBtn.addEventListener('click', async () => {
   if (!selectedImage) return;
   const has = selectedImage.dataset.hasShadow === '1';
@@ -1077,12 +1123,11 @@ imageShadowBtn.addEventListener('click', async () => {
   markActiveTabDirty();
 });
 
-/* -------- Reposicionar overlay -------- */
 editor.addEventListener('scroll', () => { if (selectedImage) positionOverlay(); });
 window.addEventListener('resize', () => { if (selectedImage) positionOverlay(); });
 
 /* ============================================================
-   COMANDOS Y TOOLBAR (undo/redo con imágenes)
+   COMANDOS Y TOOLBAR
    ============================================================ */
 function exec(cmd, value = null) {
   editor.focus();
@@ -1095,9 +1140,7 @@ function exec(cmd, value = null) {
   syncColorsFromSelection();
 }
 
-// Interceptar undo/redo para aplicar primero el historial de imágenes
 document.querySelectorAll('#toolbar button[data-cmd="undo"], #toolbar button[data-cmd="redo"]').forEach(btn => {
-  // Ya tienen el listener genérico; lo reemplazamos clonando el botón
   const newBtn = btn.cloneNode(true);
   btn.parentNode.replaceChild(newBtn, btn);
 });
@@ -1108,7 +1151,6 @@ document.querySelectorAll('#toolbar button[data-cmd]').forEach(btn => {
     e.preventDefault();
     const cmd = btn.dataset.cmd;
     if (cmd === 'undo') {
-      // Primero intentar undo de imagen; si no hay, undo de texto
       if (undoImage()) {
         markActiveTabDirty();
         return;
@@ -1134,7 +1176,8 @@ document.querySelectorAll('#toolbar button[data-cmd]').forEach(btn => {
   });
 });
 
-document.getElementById('fontName').addEventListener('change', e => exec('fontName', e.target.value));
+/* Cambio de fuente: usa applyFontFamily para garantizar el nombre exacto */
+document.getElementById('fontName').addEventListener('change', e => applyFontFamily(e.target.value));
 document.getElementById('fontSize').addEventListener('change', e => exec('fontSize', e.target.value));
 document.getElementById('clearFormat').addEventListener('click', () => exec('removeFormat'));
 document.getElementById('removeFormat').addEventListener('click', () => {
@@ -1260,7 +1303,7 @@ toField.addEventListener('input', () => markActiveTabDirty());
 ccField.addEventListener('input', () => markActiveTabDirty());
 
 /* ============================================================
-   ATAJOS DE TECLADO UNDO/REDO (Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z)
+   ATAJOS DE TECLADO UNDO/REDO
    ============================================================ */
 document.addEventListener('keydown', (e) => {
   if (!e.ctrlKey && !e.metaKey) return;
@@ -1271,13 +1314,11 @@ document.addEventListener('keydown', (e) => {
       e.preventDefault();
       markActiveTabDirty();
     }
-    // Si no hay imagen, dejar que el navegador haga el undo de texto
   } else if ((key === 'z' && e.shiftKey) || key === 'y') {
     if (redoImage()) {
       e.preventDefault();
       markActiveTabDirty();
     }
-    // Si no hay imagen, dejar que el navegador haga el redo de texto
   }
 });
 
