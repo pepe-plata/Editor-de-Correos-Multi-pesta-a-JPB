@@ -35,7 +35,7 @@
     <div class="toolbar-group">
       <select id="fontName" title="Tipo de letra">
         <option value="Aptos">Aptos</option>
-		<option value="Aptos Narrow">Aptos Narrow</option>
+        <option value="Aptos Narrow">Aptos Narrow</option>
         <option value="Arial">Arial</option>
         <option value="Calibri">Calibri</option>
         <option value="Cambria">Cambria</option>
@@ -57,13 +57,18 @@
         <option value="Verdana">Verdana</option>
       </select>
       <select id="fontSize" title="Tamaño de letra">
-        <option value="1">8</option>
-        <option value="2">10</option>
-        <option value="3" selected>12</option>
-        <option value="4">14</option>
-        <option value="5">18</option>
-        <option value="6">24</option>
-        <option value="7">36</option>
+        <option value="8">8</option>
+        <option value="10">10</option>
+        <option value="12" selected>12</option>
+        <option value="13">13</option>
+        <option value="14">14</option>
+        <option value="15">15</option>
+        <option value="18">18</option>
+        <option value="24">24</option>
+        <option value="36">36</option>
+        <option value="48">48</option>
+        <option value="72">72</option>
+        <option value="96">96</option>
       </select>
     </div>
     <div class="toolbar-group">
@@ -73,6 +78,7 @@
       <button data-cmd="strikeThrough" title="Tachado"><s>S</s></button>
       <button data-cmd="superscript" title="Superíndice"><img src="icons/superscript.png" alt="Superíndice" class="icon"></button>
       <button data-cmd="subscript" title="Subíndice"><img src="icons/subscript.png" alt="Subíndice" class="icon"></button>
+      <button id="formatPainterBtn" title="Copiar formato"><img src="icons/format_painter.png" alt="Copiar formato" class="icon"></button>
     </div>
     <div class="toolbar-group">
       <div class="color-btn-wrap">
@@ -143,8 +149,9 @@
       <button id="insertTable" title="Insertar tabla"><img src="icons/table.png" alt="Tabla" class="icon"></button>
       <button data-cmd="insertHorizontalRule" title="Línea horizontal"><img src="icons/line.png" alt="Línea" class="icon"></button>
       <button id="insertEmoji" title="Emoji">😊</button>
-      <button id="imageShadowBtn" title="Aplicar sombra a la imagen seleccionada" hidden
-              style="padding: 0 6px; font-size: 15px;">🌑</button>
+      <button id="imageShadowBtn" title="Aplicar sombra a la imagen seleccionada" hidden>
+        <img src="icons/shadow.png" alt="Sombra" class="icon">
+      </button>
     </div>
     <div class="toolbar-group">
       <button id="removeFormat" title="Quitar todo el formato"><img src="icons/remove_format.png" alt="Quitar formato" class="icon"></button>
@@ -182,10 +189,22 @@
 
 <div class="modal" id="htmlModal">
   <div class="modal-content">
-    <div class="modal-header"><span>Código HTML generado</span><button class="close-x" id="closeModal">✕</button></div>
-    <div class="modal-body"><textarea id="htmlOutput" readonly></textarea></div>
+    <div class="modal-header" id="modalDragHandle">
+      <span>Código HTML generado</span>
+      <button class="close-x" id="closeModal">✕</button>
+    </div>
+    <div class="modal-tabs">
+      <button class="modal-tab active" data-mode="visual">Vista con formato</button>
+      <button class="modal-tab" data-mode="edit">Editar código</button>
+    </div>
+    <div class="modal-body">
+      <pre id="htmlPreview" class="html-code-view"></pre>
+      <textarea id="htmlOutput" class="html-code-edit" readonly style="display:none;"></textarea>
+    </div>
     <div class="modal-footer">
+      <button class="btn btn-secondary" id="resetModalPos">Centrar ventana</button>
       <button class="btn btn-secondary" id="copyFromModal">Copiar</button>
+      <button class="btn btn-primary" id="applyHtmlBtn" style="display:none;">Aplicar cambios</button>
       <button class="btn btn-primary" id="closeModalBtn">Cerrar</button>
     </div>
   </div>

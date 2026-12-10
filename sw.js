@@ -1,4 +1,4 @@
-const CACHE_NAME = 'editor-correos-v4';
+const CACHE_NAME = 'editor-correos-v7';
 const ASSETS = [
   './index.html',
   './styles.css',

@@ -57,16 +57,22 @@ function pushImageHistory(img, prevSrc) {
   redoStack = [];
 }
 
-function updateLastImageHistory(img) {
-  const last = imageHistory[imageHistory.length - 1];
-  if (last && last.img === img) {
-    last.nextSrc = img.src;
-  }
-}
-
 function undoImage() {
   while (imageHistory.length) {
     const entry = imageHistory.pop();
+    if (entry.removed) {
+      const { parent, nextSibling } = entry.removed;
+      if (parent && document.body.contains(parent)) {
+        if (nextSibling && parent.contains(nextSibling)) {
+          parent.insertBefore(entry.img, nextSibling);
+        } else {
+          parent.appendChild(entry.img);
+        }
+        redoStack.push(entry);
+        return true;
+      }
+      continue;
+    }
     if (document.body.contains(entry.img)) {
       entry.img.src = entry.prevSrc;
       redoStack.push(entry);
@@ -79,6 +85,15 @@ function undoImage() {
 function redoImage() {
   while (redoStack.length) {
     const entry = redoStack.pop();
+    if (entry.removed) {
+      const parent = entry.img.parentNode;
+      if (parent) {
+        parent.removeChild(entry.img);
+        imageHistory.push(entry);
+        return true;
+      }
+      continue;
+    }
     if (document.body.contains(entry.img)) {
       entry.img.src = entry.nextSrc;
       imageHistory.push(entry);
@@ -221,6 +236,7 @@ async function openFileIntoNewTab(file) {
     if (parsed.body) {
       extractAndRegisterColorsFromHtml(parsed.body);
     }
+    cleanEmailDom();
   } catch (err) {
     console.error(`Error al abrir ${file.name}:`, err);
     alert(`No se pudo abrir "${file.name}": ${err.message || err}`);
@@ -568,17 +584,13 @@ function extractPrimaryFontName(fontFamilyString) {
   if (!fontFamilyString) return '';
   const parts = fontFamilyString.split(',').map(s => s.trim().replace(/^['"]|['"]$/g, ''));
 
-  // 1) Coincidencia exacta
   for (const part of parts) {
     const found = KNOWN_FONTS.find(k => k.toLowerCase() === part.toLowerCase());
     if (found) return found;
   }
 
-  // 2) Coincidencia parcial, priorizando nombres más largos
-  // para que "Aptos Narrow" gane sobre "Aptos"
-  const sortedFonts = [...KNOWN_FONTS].sort((a, b) => b.length - a.length);
   for (const part of parts) {
-    const found = sortedFonts.find(k => part.toLowerCase().includes(k.toLowerCase()));
+    const found = KNOWN_FONTS.find(k => part.toLowerCase().includes(k.toLowerCase()));
     if (found) return found;
   }
 
@@ -628,18 +640,31 @@ function syncFontFromSelection() {
     }
   }
 
-  let sizeIndex = '';
-  try { sizeIndex = document.queryCommandValue('fontSize') || ''; } catch (e) {}
   const fontSizeSelect = document.getElementById('fontSize');
   if (fontSizeSelect) {
-    if (sizeIndex && /^[1-7]$/.test(sizeIndex)) {
-      fontSizeSelect.value = sizeIndex;
-    } else {
-      let node = range.startContainer;
-      if (node.nodeType === 3) node = node.parentElement;
-      if (node) {
-        const px = parseFloat(window.getComputedStyle(node).fontSize);
-        if (!isNaN(px)) fontSizeSelect.value = mapPxToFontSize(px);
+    let node = range.startContainer;
+    if (node.nodeType === 3) node = node.parentElement;
+    if (node) {
+      const px = Math.round(parseFloat(window.getComputedStyle(node).fontSize));
+      if (!isNaN(px)) {
+        const match = Array.from(fontSizeSelect.options).find(
+          opt => parseInt(opt.value, 10) === px
+        );
+        if (match) {
+          const temp = fontSizeSelect.querySelector('option[data-temp="1"]');
+          if (temp) temp.remove();
+          fontSizeSelect.value = match.value;
+        } else {
+          let tempOpt = fontSizeSelect.querySelector('option[data-temp="1"]');
+          if (!tempOpt) {
+            tempOpt = document.createElement('option');
+            tempOpt.dataset.temp = '1';
+            fontSizeSelect.appendChild(tempOpt);
+          }
+          tempOpt.value = String(px);
+          tempOpt.textContent = String(px);
+          fontSizeSelect.value = String(px);
+        }
       }
     }
   }
@@ -679,16 +704,6 @@ function syncFontFromSelection() {
   }
 }
 
-function mapPxToFontSize(px) {
-  if (px <= 9) return '1';
-  if (px <= 11) return '2';
-  if (px <= 13) return '3';
-  if (px <= 16) return '4';
-  if (px <= 20) return '5';
-  if (px <= 28) return '6';
-  return '7';
-}
-
 document.addEventListener('selectionchange', () => {
   const sel = window.getSelection();
   if (sel.rangeCount > 0) {
@@ -701,58 +716,6 @@ document.addEventListener('selectionchange', () => {
     }
   }
 });
-
-/* ============================================================
-   APLICAR FUENTE (font-family inline exacto)
-   ============================================================ */
-function applyFontFamily(fontName) {
-  editor.focus();
-  restoreSelection();
-
-  // 1) Ejecutar el comando nativo (envuelve la selección en <font>/<span>)
-  document.execCommand('fontName', false, fontName);
-
-  // 2) Forzar el nombre exacto en los nodos afectados
-  const sel = window.getSelection();
-  if (!sel.rangeCount) return;
-  const range = sel.getRangeAt(0);
-
-  try {
-    const span = document.createElement('span');
-    span.style.fontFamily = `"${fontName}"`;
-    if (fontName === 'Aptos Narrow') {
-      span.style.fontStretch = 'condensed';
-    }
-
-    if (range.collapsed) {
-      // Insertar un span vacío con zero-width space y colocar el cursor dentro
-      span.appendChild(document.createTextNode('\u200B'));
-      range.insertNode(span);
-      const newRange = document.createRange();
-      newRange.setStart(span.firstChild, 1);
-      newRange.collapse(true);
-      sel.removeAllRanges();
-      sel.addRange(newRange);
-    } else {
-      // Envolver el contenido seleccionado
-      const frag = range.extractContents();
-      span.appendChild(frag);
-      range.insertNode(span);
-      const newRange = document.createRange();
-      newRange.selectNodeContents(span);
-      sel.removeAllRanges();
-      sel.addRange(newRange);
-    }
-    saveSelection();
-  } catch (err) {
-    console.warn('No se pudo forzar el font-family:', err);
-  }
-
-  updateToolbarState();
-  updateCharCount();
-  markActiveTabDirty();
-  syncFontFromSelection();
-}
 
 /* ============================================================
    ZOOM
@@ -810,7 +773,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 /* ============================================================
-   SELECCIÓN Y MANIPULACIÓN DE IMÁGENES (destructivo)
+   SELECCIÓN Y MANIPULACIÓN DE IMÁGENES
    ============================================================ */
 let selectedImage = null;
 const overlay = document.createElement('div');
@@ -1127,6 +1090,444 @@ editor.addEventListener('scroll', () => { if (selectedImage) positionOverlay(); 
 window.addEventListener('resize', () => { if (selectedImage) positionOverlay(); });
 
 /* ============================================================
+   INTERLINEADO
+   ============================================================ */
+function applyLineHeight(lh) {
+  const sel = window.getSelection();
+  if (!sel.rangeCount) return;
+  const range = sel.getRangeAt(0);
+
+  if (range.collapsed) {
+    let node = range.startContainer;
+    if (node.nodeType === 3) node = node.parentElement;
+    let block = findBlockElement(node);
+    if (block && editor.contains(block) && block !== editor) {
+      block.style.lineHeight = lh;
+    }
+    return;
+  }
+
+  const blocks = getLeafBlocksInRange(range);
+  blocks.forEach(b => {
+    if (b !== editor) b.style.lineHeight = lh;
+  });
+}
+
+function getLeafBlocksInRange(range) {
+  const blockTags = ['P','DIV','LI','H1','H2','H3','H4','H5','H6','TD','TH','BLOCKQUOTE','PRE'];
+  const selector = blockTags.join(',');
+  const result = new Set();
+
+  const allBlocks = editor.querySelectorAll(selector);
+  allBlocks.forEach(el => {
+    if (!range.intersectsNode(el)) return;
+    if (!el.querySelector(selector)) result.add(el);
+  });
+
+  if (result.size === 0) {
+    let node = range.startContainer;
+    if (node.nodeType === 3) node = node.parentElement;
+    if (node && node !== editor && editor.contains(node)) {
+      result.add(node);
+    }
+  }
+
+  return Array.from(result);
+}
+
+function findBlockElement(node) {
+  const blockTags = ['P','DIV','LI','H1','H2','H3','H4','H5','H6','TD','TH','BLOCKQUOTE','PRE'];
+  while (node && node !== editor) {
+    if (node.nodeType === 1 && blockTags.includes(node.tagName)) return node;
+    node = node.parentElement;
+  }
+  return null;
+}
+
+/* ============================================================
+   NORMALIZACIÓN DE MÁRGENES TRAS SANGRÍA
+   ============================================================ */
+function normalizeIndentMargins() {
+  const blocks = editor.querySelectorAll('blockquote, div, p, li');
+  blocks.forEach(el => {
+    const ml = el.style.marginLeft;
+    const pl = el.style.paddingLeft;
+    if (el.style.marginTop) el.style.marginTop = '0';
+    if (el.style.marginBottom) el.style.marginBottom = '0';
+    if (el.style.margin && (ml || pl)) {
+      el.style.margin = '0 0 0 ' + (ml || el.style.margin.match(/\d+px/g)?.[3] || '0');
+    }
+    if (el.tagName === 'BLOCKQUOTE') {
+      el.style.marginTop = '0';
+      el.style.marginBottom = '0';
+    }
+  });
+}
+
+/* ============================================================
+   LIMPIEZA QUIRÚRGICA DEL DOM (Opción A)
+   ============================================================ */
+function cleanEmailDom() {
+  // 1. Aplanar <div> que solo contienen un <ul>/<ol>
+  let changed = true;
+  let safety = 0;
+  while (changed && safety < 50) {
+    changed = false;
+    safety++;
+    editor.querySelectorAll('div').forEach(div => {
+      if (div.id || (div.dataset && Object.keys(div.dataset).length)) return;
+
+      const realChildren = Array.from(div.childNodes).filter(n => {
+        if (n.nodeType === 3 && !n.textContent.trim()) return false;
+        return true;
+      });
+
+      if (realChildren.length === 1) {
+        const child = realChildren[0];
+        if (child.nodeType === 1 && (child.tagName === 'UL' || child.tagName === 'OL')) {
+          if (div.style.lineHeight && !child.style.lineHeight) {
+            child.style.lineHeight = div.style.lineHeight;
+          }
+          div.replaceWith(child);
+          changed = true;
+        }
+      }
+
+      if (realChildren.length === 0) {
+        div.remove();
+        changed = true;
+      }
+    });
+  }
+
+  // 2. Eliminar <br> que estén DIRECTAMENTE como hijo de <ul> o <ol>
+  editor.querySelectorAll('ul > br, ol > br').forEach(br => br.remove());
+
+  // Las líneas vacías (div/font/br, etc.) NO se tocan para no perderlas.
+}
+
+/* ============================================================
+   APLICAR TAMAÑO DE FUENTE EN PX
+   ============================================================ */
+function applyFontSizePx(px) {
+  editor.focus();
+  restoreSelection();
+  const sel = window.getSelection();
+  if (!sel.rangeCount) return;
+  const range = sel.getRangeAt(0);
+
+  if (range.collapsed) {
+    let node = range.startContainer;
+    if (node.nodeType === 3) node = node.parentElement;
+    let block = findBlockElement(node);
+    if (block && editor.contains(block) && block !== editor) {
+      block.style.fontSize = px + 'px';
+    } else if (node && node !== editor) {
+      node.style.fontSize = px + 'px';
+    }
+    updateCharCount();
+    markActiveTabDirty();
+    syncFontFromSelection();
+    return;
+  }
+
+  const blocks = getLeafBlocksInRange(range);
+  if (blocks.length) {
+    blocks.forEach(b => {
+      if (b !== editor) b.style.fontSize = px + 'px';
+    });
+  } else {
+    let node = range.commonAncestorContainer;
+    if (node.nodeType === 3) node = node.parentElement;
+    if (node && node !== editor) {
+      node.style.fontSize = px + 'px';
+    } else if (node === editor) {
+      editor.style.fontSize = px + 'px';
+    }
+  }
+
+  updateCharCount();
+  markActiveTabDirty();
+  syncFontFromSelection();
+}
+
+/* ============================================================
+   APLICAR LISTA PRESERVANDO EL TAMAÑO DE FUENTE
+   ============================================================ */
+function applyListPreservingFont(cmd) {
+  const sel = window.getSelection();
+  if (!sel.rangeCount) return;
+  const range = sel.getRangeAt(0);
+  if (!editor.contains(range.commonAncestorContainer)) return;
+
+  // Capturar estilos de los bloques que se van a convertir en lista
+  const blocksBefore = getLeafBlocksInRange(range);
+  const stylesBefore = blocksBefore.map(b => {
+    const computed = window.getComputedStyle(b);
+    return {
+      fontSize: computed.fontSize,
+      fontFamily: computed.fontFamily,
+      color: computed.color
+    };
+  });
+
+  if (range.collapsed) {
+    let node = range.startContainer;
+    if (node.nodeType === 3) node = node.parentElement;
+    const block = findBlockElement(node);
+    if (block && block !== editor) {
+      const computed = window.getComputedStyle(block);
+      stylesBefore.push({
+        fontSize: computed.fontSize,
+        fontFamily: computed.fontFamily,
+        color: computed.color
+      });
+    }
+  }
+
+  // Ejecutar el comando
+  editor.focus();
+  restoreSelection();
+  document.execCommand(cmd, false, null);
+
+  // Reaplicar los estilos a los <li> resultantes
+  const sel2 = window.getSelection();
+  let targetLis = [];
+
+  if (sel2.rangeCount) {
+    const r = sel2.getRangeAt(0);
+    editor.querySelectorAll('li').forEach(li => {
+      if (r.intersectsNode(li) && !li.querySelector('li')) {
+        targetLis.push(li);
+      }
+    });
+
+    if (targetLis.length === 0) {
+      let node = r.startContainer;
+      if (node.nodeType === 3) node = node.parentElement;
+      const li = node && node.closest ? node.closest('li') : null;
+      if (li) targetLis.push(li);
+    }
+  }
+
+  targetLis.forEach((li, idx) => {
+    const st = stylesBefore[idx] || stylesBefore[0];
+    if (!st) return;
+    li.style.fontSize = st.fontSize;
+    li.style.fontFamily = st.fontFamily;
+    li.style.color = st.color;
+  });
+
+  cleanEmailDom();
+  updateToolbarState();
+  updateCharCount();
+  markActiveTabDirty();
+  syncFontFromSelection();
+  syncColorsFromSelection();
+}
+
+/* ============================================================
+   FORMAT PAINTER (COPIAR FORMATO COMPLETO)
+   ============================================================ */
+let copiedFormat = null;
+const formatPainterBtn = document.getElementById('formatPainterBtn');
+
+function captureFormatFromSelection() {
+  const sel = window.getSelection();
+  if (!sel.rangeCount) return null;
+  const range = sel.getRangeAt(0);
+  if (!editor.contains(range.commonAncestorContainer)) return null;
+
+  let node = range.startContainer;
+  if (node.nodeType === 3) node = node.parentElement;
+  if (!node || node === editor) return null;
+
+  const computed = window.getComputedStyle(node);
+
+  let textDecoration = computed.textDecorationLine || computed.textDecoration || 'none';
+  if (!textDecoration || textDecoration === 'none') {
+    const td = computed.textDecoration || '';
+    if (td && td !== 'none') textDecoration = td;
+  }
+
+  let blockNode = findBlockElement(node);
+  const textAlign = blockNode ? window.getComputedStyle(blockNode).textAlign : 'left';
+
+  let listType = null;
+  let listNode = node.closest('li');
+  if (listNode) {
+    const parentList = listNode.parentElement;
+    if (parentList) {
+      if (parentList.tagName === 'UL') listType = 'ul';
+      else if (parentList.tagName === 'OL') listType = 'ol';
+    }
+  }
+
+  const lineHeight = blockNode ? window.getComputedStyle(blockNode).lineHeight : 'normal';
+
+  return {
+    fontFamily: computed.fontFamily,
+    fontSize: computed.fontSize,
+    fontWeight: computed.fontWeight,
+    fontStyle: computed.fontStyle,
+    textDecoration: textDecoration,
+    color: computed.color,
+    backgroundColor: computed.backgroundColor,
+    textAlign: textAlign,
+    listType: listType,
+    lineHeight: lineHeight
+  };
+}
+
+function applyFormatToSelection(format) {
+  if (!format) return;
+  const sel = window.getSelection();
+  if (!sel.rangeCount) return;
+  let range = sel.getRangeAt(0);
+
+  // 1. Manejar lista (viñeta/numeración) primero
+  if (format.listType) {
+    sel.removeAllRanges();
+    sel.addRange(range);
+    editor.focus();
+    document.execCommand(
+      format.listType === 'ul' ? 'insertUnorderedList' : 'insertOrderedList',
+      false, null
+    );
+    const newSel = window.getSelection();
+    if (newSel.rangeCount) range = newSel.getRangeAt(0).cloneRange();
+  } else {
+    let node = range.startContainer;
+    if (node.nodeType === 3) node = node.parentElement;
+    const li = node && node.closest ? node.closest('li') : null;
+    if (li) {
+      editor.focus();
+      document.execCommand('insertUnorderedList', false, null);
+    }
+  }
+
+  // 2. Aplicar formato de texto
+  const span = document.createElement('span');
+  span.style.fontFamily = format.fontFamily;
+  span.style.fontSize = format.fontSize;
+  span.style.fontWeight = format.fontWeight;
+  span.style.fontStyle = format.fontStyle;
+  if (format.textDecoration && format.textDecoration !== 'none') {
+    span.style.textDecoration = format.textDecoration;
+  }
+  span.style.color = format.color;
+  if (format.backgroundColor && format.backgroundColor !== 'rgba(0, 0, 0, 0)') {
+    span.style.backgroundColor = format.backgroundColor;
+  }
+
+  if (!range.collapsed) {
+    try {
+      range.surroundContents(span);
+    } catch (e) {
+      const blocks = getLeafBlocksInRange(range);
+      if (blocks.length) {
+        blocks.forEach(b => {
+          b.style.fontFamily = format.fontFamily;
+          b.style.fontSize = format.fontSize;
+          b.style.fontWeight = format.fontWeight;
+          b.style.fontStyle = format.fontStyle;
+          if (format.textDecoration && format.textDecoration !== 'none') {
+            b.style.textDecoration = format.textDecoration;
+          }
+          b.style.color = format.color;
+          if (format.backgroundColor && format.backgroundColor !== 'rgba(0, 0, 0, 0)') {
+            b.style.backgroundColor = format.backgroundColor;
+          }
+        });
+      }
+    }
+  } else {
+    span.appendChild(document.createTextNode('\u200B'));
+    range.insertNode(span);
+    const newRange = document.createRange();
+    newRange.setStart(span.firstChild, 1);
+    newRange.collapse(true);
+    sel.removeAllRanges();
+    sel.addRange(newRange);
+  }
+
+  // 3. Alineación
+  if (format.textAlign && format.textAlign !== 'start') {
+    const r = window.getSelection().rangeCount
+      ? window.getSelection().getRangeAt(0)
+      : range;
+    const blocks = getLeafBlocksInRange(r);
+    if (blocks.length) {
+      blocks.forEach(b => {
+        if (b !== editor) b.style.textAlign = format.textAlign;
+      });
+    } else {
+      let node = r.startContainer;
+      if (node.nodeType === 3) node = node.parentElement;
+      const block = findBlockElement(node);
+      if (block && block !== editor) {
+        block.style.textAlign = format.textAlign;
+      }
+    }
+  }
+
+  // 4. Interlineado
+  if (format.lineHeight && format.lineHeight !== 'normal') {
+    const r = window.getSelection().rangeCount
+      ? window.getSelection().getRangeAt(0)
+      : range;
+    const blocks = getLeafBlocksInRange(r);
+    if (blocks.length) {
+      blocks.forEach(b => {
+        if (b !== editor) b.style.lineHeight = format.lineHeight;
+      });
+    }
+  }
+}
+
+function updateFormatPainterBtn() {
+  if (copiedFormat) {
+    formatPainterBtn.classList.add('active');
+    formatPainterBtn.title = 'Formato copiado. Selecciona el destino y pulsa de nuevo para aplicar. (Esc para cancelar)';
+  } else {
+    formatPainterBtn.classList.remove('active');
+    formatPainterBtn.title = 'Copiar formato';
+  }
+}
+
+formatPainterBtn.addEventListener('mousedown', (e) => {
+  e.preventDefault();
+});
+
+formatPainterBtn.addEventListener('click', (e) => {
+  e.preventDefault();
+
+  if (copiedFormat) {
+    applyFormatToSelection(copiedFormat);
+    copiedFormat = null;
+    updateFormatPainterBtn();
+    markActiveTabDirty();
+    updateCharCount();
+    return;
+  }
+
+  const format = captureFormatFromSelection();
+  if (!format) {
+    alert('Selecciona primero un texto (dentro del cuerpo del correo) para copiar su formato.');
+    return;
+  }
+  copiedFormat = format;
+  updateFormatPainterBtn();
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && copiedFormat) {
+    copiedFormat = null;
+    updateFormatPainterBtn();
+  }
+});
+
+/* ============================================================
    COMANDOS Y TOOLBAR
    ============================================================ */
 function exec(cmd, value = null) {
@@ -1172,13 +1573,23 @@ document.querySelectorAll('#toolbar button[data-cmd]').forEach(btn => {
       markActiveTabDirty();
       return;
     }
+
+    if (cmd === 'insertUnorderedList' || cmd === 'insertOrderedList') {
+      applyListPreservingFont(cmd);
+      return;
+    }
+
     exec(cmd);
+
+    if (cmd === 'indent' || cmd === 'outdent') {
+      normalizeIndentMargins();
+      cleanEmailDom();
+    }
   });
 });
 
-/* Cambio de fuente: usa applyFontFamily para garantizar el nombre exacto */
-document.getElementById('fontName').addEventListener('change', e => applyFontFamily(e.target.value));
-document.getElementById('fontSize').addEventListener('change', e => exec('fontSize', e.target.value));
+document.getElementById('fontName').addEventListener('change', e => exec('fontName', e.target.value));
+document.getElementById('fontSize').addEventListener('change', e => applyFontSizePx(e.target.value));
 document.getElementById('clearFormat').addEventListener('click', () => exec('removeFormat'));
 document.getElementById('removeFormat').addEventListener('click', () => {
   const text = editor.innerText;
@@ -1194,38 +1605,6 @@ document.getElementById('lineHeight').addEventListener('change', e => {
   markActiveTabDirty();
   syncFontFromSelection();
 });
-function applyLineHeight(lh) {
-  const sel = window.getSelection();
-  if (!sel.rangeCount) return;
-  const range = sel.getRangeAt(0);
-  if (range.collapsed) {
-    let node = range.startContainer;
-    if (node.nodeType === 3) node = node.parentElement;
-    let block = findBlockElement(node);
-    if (block && editor.contains(block)) block.style.lineHeight = lh;
-    return;
-  }
-  const blocks = getBlocksInRange(range);
-  blocks.forEach(b => b.style.lineHeight = lh);
-}
-function findBlockElement(node) {
-  const blockTags = ['P','DIV','LI','H1','H2','H3','H4','H5','H6','TD','TH','BLOCKQUOTE','PRE'];
-  while (node && node !== editor) {
-    if (node.nodeType === 1 && blockTags.includes(node.tagName)) return node;
-    node = node.parentElement;
-  }
-  return null;
-}
-function getBlocksInRange(range) {
-  const blocks = new Set();
-  const all = editor.querySelectorAll('p, div, li, h1, h2, h3, h4, h5, h6, blockquote, pre');
-  all.forEach(el => { if (range.intersectsNode(el)) blocks.add(el); });
-  if (!blocks.size) {
-    const b = findBlockElement(range.startContainer.nodeType === 3 ? range.startContainer.parentElement : range.startContainer);
-    if (b) blocks.add(b);
-  }
-  return Array.from(blocks);
-}
 
 document.getElementById('insertImage').addEventListener('click', () => {
   editor.focus(); restoreSelection();
@@ -1323,25 +1702,235 @@ document.addEventListener('keydown', (e) => {
 });
 
 /* ============================================================
-   MODAL Y EXPORTACIÓN
+   ELIMINAR IMAGEN SELECCIONADA CON SUPRIMIR / BACKSPACE
+   ============================================================ */
+document.addEventListener('keydown', (e) => {
+  if (!selectedImage) return;
+  if (e.key !== 'Delete' && e.key !== 'Backspace') return;
+
+  const active = document.activeElement;
+  if (active !== editor && active !== document.body && active !== document.documentElement) return;
+
+  e.preventDefault();
+
+  const img = selectedImage;
+  const parent = img.parentNode;
+  if (!parent) return;
+  const nextSibling = img.nextSibling;
+
+  imageHistory.push({
+    img,
+    prevSrc: null,
+    nextSrc: img.src,
+    removed: { parent, nextSibling }
+  });
+  redoStack = [];
+
+  hideImageOverlay();
+  parent.removeChild(img);
+
+  markActiveTabDirty();
+  updateCharCount();
+});
+
+/* ============================================================
+   MODAL DE HTML
    ============================================================ */
 const modal = document.getElementById('htmlModal');
 const htmlOutput = document.getElementById('htmlOutput');
+const htmlPreview = document.getElementById('htmlPreview');
+const applyHtmlBtn = document.getElementById('applyHtmlBtn');
+const modalTabs = modal.querySelectorAll('.modal-tab');
+
+let modalMode = 'visual';
+
 function getFullHtml() { return editor.innerHTML; }
 
+function formatHtml(html) {
+  html = html.replace(/\r\n/g, '\n').replace(/>\s+</g, '><');
+  const tokens = html.split(/(<[^>]+>)/g).filter(t => t !== '');
+  let result = '';
+  let indent = 0;
+  const indentStr = '  ';
+
+  const voidTags = new Set(['br','img','hr','input','meta','link','area','base','col','embed','param','source','track','wbr']);
+  const inlineTags = new Set(['b','i','u','s','strong','em','span','a','sup','sub','font','code','small','mark']);
+
+  tokens.forEach(tok => {
+    if (tok.startsWith('</')) {
+      const tag = tok.slice(2, -1).toLowerCase().split(/\s/)[0];
+      if (!inlineTags.has(tag)) indent = Math.max(0, indent - 1);
+      result += indentStr.repeat(indent) + tok + '\n';
+    } else if (tok.startsWith('<')) {
+      const selfClose = /\/>$/.test(tok) || (voidTags.has(tok.slice(1).split(/[\s>/]/)[0].toLowerCase()));
+      const tag = tok.slice(1).split(/[\s>/]/)[0].toLowerCase();
+      if (!inlineTags.has(tag) && !selfClose) {
+        result += indentStr.repeat(indent) + tok + '\n';
+        indent++;
+      } else {
+        result += indentStr.repeat(indent) + tok + '\n';
+      }
+    } else {
+      const text = tok.trim();
+      if (text) {
+        result += indentStr.repeat(indent) + text + '\n';
+      }
+    }
+  });
+
+  return result.trim();
+}
+
+function highlightHtml(html) {
+  let escaped = html
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+
+  escaped = escaped.replace(/(&lt;!--[\s\S]*?--&gt;)/g,
+    '<span class="tok-comment">$1</span>');
+
+  escaped = escaped.replace(/(&lt;!DOCTYPE[^&]*?&gt;)/gi,
+    '<span class="tok-doctype">$1</span>');
+
+  escaped = escaped.replace(/(&lt;\/?)([\w-]+)((?:\s+[\w-]+(?:=(?:"[^"]*"|'[^']*'|[^\s&gt;]+))?)*)\s*(\/?&gt;)/g,
+    function(match, open, tagName, attrs, close) {
+      const highlightedAttrs = attrs.replace(/([\w-]+)(=)(&quot;[^&]*?&quot;|&#39;[^&]*?&#39;|[^\s&gt;]+)?/g,
+        function(m, attrName, eq, attrVal) {
+          const valPart = attrVal
+            ? eq + '<span class="tok-val">' + attrVal + '</span>'
+            : '';
+          return '<span class="tok-attr">' + attrName + '</span>' + valPart;
+        });
+      return '<span class="tok-tag">' + open + tagName + '</span>' + highlightedAttrs + '<span class="tok-tag">' + close + '</span>';
+    });
+
+  return escaped;
+}
+
+function renderHtmlModal() {
+  const raw = getFullHtml();
+  if (modalMode === 'visual') {
+    const formatted = formatHtml(raw);
+    htmlPreview.innerHTML = highlightHtml(formatted);
+    htmlPreview.style.display = 'block';
+    htmlOutput.style.display = 'none';
+    applyHtmlBtn.style.display = 'none';
+    htmlOutput.readOnly = true;
+  } else {
+    const formatted = formatHtml(raw);
+    htmlOutput.value = formatted;
+    htmlOutput.readOnly = false;
+    htmlOutput.style.display = 'block';
+    htmlPreview.style.display = 'none';
+    applyHtmlBtn.style.display = 'inline-block';
+  }
+}
+
+modalTabs.forEach(tab => {
+  tab.addEventListener('click', () => {
+    modalTabs.forEach(t => t.classList.remove('active'));
+    tab.classList.add('active');
+    modalMode = tab.dataset.mode;
+    renderHtmlModal();
+  });
+});
+
+function resetModalPos() {
+  const modalContent = modal.querySelector('.modal-content');
+  if (modalContent) {
+    modalContent.style.top = '60px';
+    modalContent.style.left = '50%';
+    modalContent.style.transform = 'translateX(-50%)';
+  }
+}
+
+function closeHtmlModal() {
+  modal.classList.remove('show');
+  resetModalPos();
+}
+
+applyHtmlBtn.addEventListener('click', () => {
+  const newHtml = htmlOutput.value;
+  editor.innerHTML = newHtml;
+  cleanEmailDom();
+  closeHtmlModal();
+  updateCharCount();
+  markActiveTabDirty();
+});
+
 document.getElementById('viewHtml').addEventListener('click', () => {
-  htmlOutput.value = getFullHtml();
+  modalMode = 'visual';
+  modalTabs.forEach(t => t.classList.toggle('active', t.dataset.mode === 'visual'));
+  resetModalPos();
+  renderHtmlModal();
   modal.classList.add('show');
 });
-document.getElementById('closeModal').addEventListener('click', () => modal.classList.remove('show'));
-document.getElementById('closeModalBtn').addEventListener('click', () => modal.classList.remove('show'));
+
+document.getElementById('closeModal').addEventListener('click', closeHtmlModal);
+document.getElementById('closeModalBtn').addEventListener('click', closeHtmlModal);
+document.getElementById('resetModalPos').addEventListener('click', resetModalPos);
 document.getElementById('copyFromModal').addEventListener('click', () => {
-  navigator.clipboard.writeText(htmlOutput.value).then(() => {
+  const textToCopy = modalMode === 'visual' ? getFullHtml() : htmlOutput.value;
+  navigator.clipboard.writeText(textToCopy).then(() => {
     document.getElementById('copyFromModal').textContent = '¡Copiado!';
     setTimeout(() => { document.getElementById('copyFromModal').textContent = 'Copiar'; }, 1500);
   });
 });
+
+/* ============================================================
+   MODAL ARRASTRABLE
+   ============================================================ */
+(function setupDraggableModal() {
+  const modalContent = modal.querySelector('.modal-content');
+  const dragHandle = document.getElementById('modalDragHandle');
+  if (!modalContent || !dragHandle) return;
+
+  let dragging = false;
+  let offsetX = 0;
+  let offsetY = 0;
+
+  dragHandle.addEventListener('mousedown', (e) => {
+    if (e.target.id === 'closeModal' || e.target.classList.contains('close-x')) return;
+    e.preventDefault();
+
+    const rect = modalContent.getBoundingClientRect();
+    modalContent.style.top = rect.top + 'px';
+    modalContent.style.left = rect.left + 'px';
+    modalContent.style.transform = 'none';
+
+    offsetX = e.clientX - rect.left;
+    offsetY = e.clientY - rect.top;
+    dragging = true;
+    modalContent.classList.add('dragging');
+  });
+
+  document.addEventListener('mousemove', (e) => {
+    if (!dragging) return;
+    let newLeft = e.clientX - offsetX;
+    let newTop = e.clientY - offsetY;
+
+    const maxLeft = window.innerWidth - modalContent.offsetWidth;
+    const maxTop = window.innerHeight - modalContent.offsetHeight;
+    newLeft = Math.max(0, Math.min(newLeft, maxLeft));
+    newTop = Math.max(0, Math.min(newTop, maxTop));
+
+    modalContent.style.left = newLeft + 'px';
+    modalContent.style.top = newTop + 'px';
+  });
+
+  document.addEventListener('mouseup', () => {
+    if (!dragging) return;
+    dragging = false;
+    modalContent.classList.remove('dragging');
+  });
+})();
+
+/* ============================================================
+   COPIAR Y DESCARGAR HTML
+   ============================================================ */
 document.getElementById('copyHtml').addEventListener('click', () => {
+  cleanEmailDom();
   navigator.clipboard.writeText(getFullHtml()).then(() => {
     const btn = document.getElementById('copyHtml');
     const orig = btn.textContent;
@@ -1349,12 +1938,18 @@ document.getElementById('copyHtml').addEventListener('click', () => {
     setTimeout(() => { btn.textContent = orig; }, 1500);
   });
 });
+
 document.getElementById('downloadHtml').addEventListener('click', () => {
+  cleanEmailDom();
   const tab = getActiveTab();
   const name = tab ? (tab.title || 'correo') : 'correo';
   const subjectVal = subject.value;
   const toVal = toField.value;
   const ccVal = ccField.value;
+
+  // Formatear el HTML del cuerpo con saltos de línea
+  const formattedBody = formatHtml(getFullHtml());
+
   const fullDoc = `<!DOCTYPE html>
 <html>
 <head>
@@ -1365,9 +1960,12 @@ document.getElementById('downloadHtml').addEventListener('click', () => {
 <title>${escapeHtml(subjectVal || name)}</title>
 </head>
 <body>
-<div id="email-body">${getFullHtml()}</div>
+<div id="email-body">
+${formattedBody}
+</div>
 </body>
 </html>`;
+
   const blob = new Blob([fullDoc], { type: 'text/html' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -1379,6 +1977,7 @@ document.getElementById('downloadHtml').addEventListener('click', () => {
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
 }
+
 document.getElementById('clearAll').addEventListener('click', () => {
   if (confirm('¿Limpiar todo el contenido?')) {
     editor.innerHTML = '';
@@ -1393,8 +1992,39 @@ document.getElementById('clearAll').addEventListener('click', () => {
     redoStack = [];
   }
 });
+
 editor.addEventListener('keydown', e => {
   if (e.key === 'Tab') { e.preventDefault(); exec(e.shiftKey ? 'outdent' : 'indent'); }
+});
+
+/* ============================================================
+   ATAJOS GLOBALES: ESC (cerrar modal) y CTRL+TAB (cambiar pestaña)
+   ============================================================ */
+document.addEventListener('keydown', (e) => {
+  // Escape: cerrar modal de HTML si está abierto
+  if (e.key === 'Escape' && modal.classList.contains('show')) {
+    e.preventDefault();
+    closeHtmlModal();
+    return;
+  }
+
+  // Ctrl+Tab / Ctrl+Shift+Tab: cambiar de pestaña
+  if (e.ctrlKey && e.key === 'Tab') {
+    e.preventDefault();
+    if (tabs.length < 2) return;
+
+    const idx = tabs.findIndex(t => t.id === activeTabId);
+    if (idx === -1) return;
+
+    let newIdx;
+    if (e.shiftKey) {
+      newIdx = (idx - 1 + tabs.length) % tabs.length;
+    } else {
+      newIdx = (idx + 1) % tabs.length;
+    }
+
+    switchTab(tabs[newIdx].id);
+  }
 });
 
 /* ============================================================
